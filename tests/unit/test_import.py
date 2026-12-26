@@ -48,6 +48,7 @@ def workbook(rows, merge=(), formats=None):
 @pytest.mark.parametrize('header,cells', [
     ('email', [f'user{i}@example.com' for i in range(12)]),
     ('name', ['Alice', 'Bob', 'Carol', 'Dave']),
+    ('name', ['Smith, J', 'Doe, A', 'Smith, J']),
     ('comment', ['good', 'fine, thanks', 'bad', 'ok', 'late']),
 ])
 def test_single_column_stays_one_column(client, header, cells):
@@ -294,3 +295,21 @@ def test_money_with_three_digits_after_the_separator_means_thousands(client):
     body = load(client, 'a|b|c\nx|$1,153|1.200 €\ny|$1,528|2.450 €\n')
     assert values(client, 'b') == [1153, 1528] and values(client, 'c') == [1200, 2450]
     assert not kinds(body, 'check')
+
+
+def test_names_that_contain_total_are_kept(client):
+    names = ['Shell', 'Total Energies', 'Sum of parts', 'BP', 'Total']
+    load(client, 'company\n' + '\n'.join(names))
+    assert values(client, 'company') == names
+
+
+@pytest.mark.parametrize('cells,expected', [
+    (['-9,772.98', '46,167.89'], [-9772.98, 46167.89]), (['40.397,80', '49.437,72'], [40397.8, 49437.72])])
+def test_single_column_of_grouped_numbers(client, cells, expected):
+    load(client, 'amount\n' + '\n'.join(cells))
+    assert values(client, 'amount') == expected
+
+
+def test_separator_can_be_set_to_none(client):
+    load(client, 'a,b\n1,2\n')
+    assert change(client, delimiter='none')['columns'] == ['a,b']

@@ -24,6 +24,10 @@ import API_BASE_URL from '../config';
 
 const NUMERIC = ['numeric'];
 const CATEGORY = ['categorical', 'boolean'];
+// Also offer text columns with few different values, and whole numbers such as years.
+const LABEL_TEXT = ['text'];
+const LABEL_NUMBER = ['numeric'];
+const MONTH_NAMES = ['categorical', 'text'];
 const ALL_TYPES = ['numeric', 'categorical', 'text', 'datetime', 'boolean'];
 
 const AGGREGATIONS = ['mean', 'sum', 'median', 'min', 'max', 'count'];
@@ -44,7 +48,7 @@ const PLOT_TYPES = [
     description: 'Median, quartiles and outliers, optionally per group.',
     fields: [
       { key: 'y', label: 'Values', types: NUMERIC, required: true },
-      { key: 'group', label: 'Group by (optional)', types: CATEGORY },
+      { key: 'group', label: 'Group by (optional)', types: CATEGORY, groupable: LABEL_TEXT },
     ],
     options: [],
   },
@@ -53,7 +57,7 @@ const PLOT_TYPES = [
     description: 'Distribution shape, optionally per group.',
     fields: [
       { key: 'y', label: 'Values', types: NUMERIC, required: true },
-      { key: 'group', label: 'Group by (optional)', types: CATEGORY },
+      { key: 'group', label: 'Group by (optional)', types: CATEGORY, groupable: LABEL_TEXT },
     ],
     options: [],
   },
@@ -61,15 +65,15 @@ const PLOT_TYPES = [
     value: 'bar', icon: '📈', label: 'Bar Chart',
     description: 'Counts per category. Add a second category to split the bars, or a numeric column to aggregate it per category.',
     fields: [
-      { key: 'x', label: 'Category', types: CATEGORY, required: true },
-      { key: 'second', label: 'Split by / value (optional)', types: [...CATEGORY, ...NUMERIC] },
+      { key: 'x', label: 'Category', types: CATEGORY, groupable: [...LABEL_TEXT, ...LABEL_NUMBER], required: true },
+      { key: 'second', label: 'Split by / value (optional)', types: [...CATEGORY, ...NUMERIC], groupable: LABEL_TEXT },
     ],
     options: ['stacked', 'agg', 'top_n'],
   },
   {
     value: 'pie', icon: '🥧', label: 'Pie Chart',
     description: 'Share of each category. Small categories are grouped as "Other".',
-    fields: [{ key: 'x', label: 'Category', types: CATEGORY, required: true }],
+    fields: [{ key: 'x', label: 'Category', types: CATEGORY, groupable: LABEL_TEXT, required: true }],
     options: ['top_n'],
   },
   {
@@ -85,7 +89,7 @@ const PLOT_TYPES = [
     value: 'line', icon: '📉', label: 'Line Chart',
     description: 'One or more numeric columns over a date or numeric x-axis. Dates can be grouped by period.',
     fields: [
-      { key: 'x', label: 'X axis (date or number)', types: ['datetime', 'numeric'], required: true },
+      { key: 'x', label: 'X axis (date, number or month names)', types: ['datetime', 'numeric'], groupable: MONTH_NAMES, required: true },
       { key: 'ys', label: 'Y values', types: NUMERIC, required: true, multiple: true, max: 5 },
     ],
     options: ['resample', 'agg'],
@@ -121,21 +125,26 @@ const PlotGenerator = ({ data, columnInfo, refreshKey, onError }) => {
 
   const currentType = PLOT_TYPES.find((type) => type.value === plotType);
 
-  const columnsOfTypes = (types) =>
+  const typeOf = (column) => columnInfo[column]?.type;
+
+  const columnsOfTypes = (types, groupable = []) =>
     Object.entries(columnInfo)
-      .filter(([, info]) => types.includes(info.type))
+      .filter(([, info]) => types.includes(info.type) || (info.groupable && groupable.includes(info.type)))
       .map(([column]) => column);
+
+  // A column whose values label groups rather than being measured.
+  const isLabel = (column) => CATEGORY.includes(typeOf(column))
+    || (typeOf(column) === 'text' && columnInfo[column].groupable);
 
   // Drop selections whose column vanished or changed type (new file, sheet
   // switch, type override) instead of sending a stale name to the backend.
   const validValue = (field) => {
-    const allowed = columnsOfTypes(field.types);
+    const allowed = columnsOfTypes(field.types, field.groupable);
     const kept = asList(fieldValues[field.key]).filter((column) => allowed.includes(column));
     return field.multiple ? kept : (kept[0] || null);
   };
 
-  const typeOf = (column) => columnInfo[column]?.type;
-  const colorColumn = plotOptions.color && CATEGORY.includes(typeOf(plotOptions.color)) ? plotOptions.color : null;
+  const colorColumn = plotOptions.color && isLabel(plotOptions.color) ? plotOptions.color : null;
 
   const buildConfig = () => {
     const columns = currentType.fields.flatMap((field) => asList(validValue(field)));
@@ -149,7 +158,7 @@ const PlotGenerator = ({ data, columnInfo, refreshKey, onError }) => {
     if (has('trendline') && plotOptions.trendline) config.trendline = true;
     if (has('top_n') && plotOptions.top_n) config.top_n = Number(plotOptions.top_n);
     if (has('method')) config.method = plotOptions.method || 'pearson';
-    if (has('stacked') && second && CATEGORY.includes(typeOf(second))) config.stacked = Boolean(plotOptions.stacked);
+    if (has('stacked') && second && isLabel(second)) config.stacked = Boolean(plotOptions.stacked);
     if (plotType === 'bar' && second && typeOf(second) === 'numeric') config.agg = plotOptions.agg || 'mean';
     if (plotType === 'line') {
       config.agg = plotOptions.agg || 'mean';
@@ -218,7 +227,7 @@ const PlotGenerator = ({ data, columnInfo, refreshKey, onError }) => {
   const setOption = (key, value) => setPlotOptions((previous) => ({ ...previous, [key]: value }));
 
   const renderField = (field) => {
-    const options = columnsOfTypes(field.types);
+    const options = columnsOfTypes(field.types, field.groupable);
     const value = validValue(field);
     return (
       <Autocomplete
@@ -259,7 +268,7 @@ const PlotGenerator = ({ data, columnInfo, refreshKey, onError }) => {
       <>
         {has('color') && (
           <Autocomplete
-            options={columnsOfTypes(CATEGORY)}
+            options={columnsOfTypes(CATEGORY, LABEL_TEXT)}
             value={colorColumn}
             onChange={(event, newValue) => setOption('color', newValue)}
             size="small"
@@ -341,7 +350,7 @@ const PlotGenerator = ({ data, columnInfo, refreshKey, onError }) => {
           />
         )}
 
-        {has('stacked') && secondType && CATEGORY.includes(secondType) && (
+        {has('stacked') && secondType && isLabel(second) && (
           <FormControlLabel
             control={
               <Switch

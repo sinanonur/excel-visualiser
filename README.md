@@ -7,6 +7,9 @@ A comprehensive web-based tool for exploring and visualizing Excel datasets with
 ### 🔍 **Data Exploration**
 - Upload Excel (.xlsx, .xls, .xlsm) or CSV/TSV files through a drag-and-drop interface
 - Pick the sheet to analyse in multi-sheet workbooks
+- Finds the table in a report: skips titles, notes and repeated headers, fills merged cells, leaves out total rows that add up
+- Reads European and US numbers, currency, percentages and both day/month orders; keeps identifiers such as `00729` as text
+- Says what it changed and what is in doubt. **Import settings** lets you pick the header row and change the reading without uploading again
 - Automatic data type detection (numeric, categorical, text, datetime, boolean), including dates stored as text
 - Data preview with pagination, column sorting and search across all columns
 - Reloading the page resumes the loaded dataset
@@ -15,6 +18,7 @@ A comprehensive web-based tool for exploring and visualizing Excel datasets with
 - Per-column statistics, mini histograms and most frequent values
 - Missing-value and duplicate-row counts
 - Data-quality alerts: mixed types (e.g. `26,6,` in a numeric column), constant or empty columns, outliers, skew, high cardinality, highly correlated columns
+- **Show rows** on an alert opens exactly the rows behind it, which can be exported
 - Strongest correlations between numeric columns
 
 ### 📋 **Smart List/Set Detection**
@@ -29,6 +33,11 @@ A comprehensive web-based tool for exploring and visualizing Excel datasets with
 - **Date Filters**: From/to date range
 - **Multiple Filters**: Combine filters; each is summarised as a removable chip
 - **Export**: Download the filtered (or full) data as CSV or Excel
+
+### 🧮 **Pivot Table**
+- Group by one or two columns, optionally across a third; count, sum, mean, median, minimum or maximum
+- Dates grouped by day, month, quarter or year; months and weekdays in calendar order
+- Follows the active filters; download as CSV or Excel
 
 ### 📊 **Interactive Visualizations**
 - **Histograms, Box Plots, Violin Plots**: Distributions, optionally split by a category
@@ -85,7 +94,7 @@ Choose your operating system:
 <summary>Click to expand manual installation steps</summary>
 
 ### Prerequisites
-- Python 3.11+ (recommended) or 3.12
+- Python 3.11, 3.12 or 3.13
 - Node.js 14+
 - 4GB RAM (8GB recommended)
 

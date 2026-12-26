@@ -18,7 +18,7 @@ import {
   Select,
   CircularProgress
 } from '@mui/material';
-import { Download, FilterList } from '@mui/icons-material';
+import { Download, FilterList, Tune } from '@mui/icons-material';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import axios from 'axios';
 import API_BASE_URL from './config';
@@ -28,6 +28,10 @@ import DataProfile from './components/DataProfile';
 import ColumnManager from './components/ColumnManager';
 import PlotGenerator from './components/PlotGenerator';
 import FilterManager from './components/FilterManager';
+import PivotTable from './components/PivotTable';
+import ImportReport from './components/ImportReport';
+import ImportSettings from './components/ImportSettings';
+import { blobErrorMessage, saveResponse } from './download';
 
 const theme = createTheme({
   palette: {
@@ -40,7 +44,8 @@ const theme = createTheme({
   },
 });
 
-const PLOT_TAB = 4;
+const PREVIEW_TAB = 0;
+const PLOT_TAB = 5;
 
 function TabPanel(props) {
   const { children, value, index, keepMounted = false, ...other } = props;
@@ -82,6 +87,9 @@ function App() {
   const [exportAnchor, setExportAnchor] = useState(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isSwitchingSheet, setIsSwitchingSheet] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // The profile alert whose rows the preview shows: { kind, column, message }.
+  const [issue, setIssue] = useState(null);
   const noticeTimer = useRef(null);
 
   const notify = useCallback((severity, message) => {
@@ -102,6 +110,7 @@ function App() {
       file_name: payload.file_name ?? previous?.file_name ?? null,
       sheet_names: payload.sheet_names ?? previous?.sheet_names ?? [],
       active_sheet: payload.active_sheet ?? previous?.active_sheet ?? null,
+      import_report: payload.import_report ?? previous?.import_report ?? null,
       has_filters: payload.has_filters ?? previous?.has_filters ?? false,
       active_filters: payload.active_filters ?? previous?.active_filters ?? {},
       filtered_rows: payload.filtered_rows ?? previous?.filtered_rows ?? 0,
@@ -134,9 +143,24 @@ function App() {
   const handleDataLoad = useCallback((loadedData) => {
     applyDatasetState(loadedData);
     setBackendDown(false);
-    setTabValue(0);
-    notify('success', 'File uploaded and processed successfully!');
+    setIssue(null);
+    setTabValue(PREVIEW_TAB);
+    notify('success', `Loaded ${loadedData.file_name}`);
   }, [applyDatasetState, notify]);
+
+  // The table itself was read again: rows, columns and filters start over.
+  const applyNewTable = (payload, message) => {
+    applyDatasetState(payload);
+    setIssue(null);
+    const dropped = payload.filters_dropped || 0;
+    notify(dropped ? 'info' : 'success',
+      dropped ? `${message}. ${dropped === 1 ? 'The filter was' : `${dropped} filters were`} removed` : message);
+  };
+
+  const showIssueRows = (alert) => {
+    setIssue(alert);
+    setTabValue(PREVIEW_TAB);
+  };
 
   const handleTabChange = (event, newValue) => {
     setTabValue(newValue);
@@ -150,8 +174,7 @@ function App() {
     setIsSwitchingSheet(true);
     try {
       const response = await axios.post(`${API_BASE_URL}/select-sheet`, { sheet });
-      applyDatasetState(response.data);
-      notify('success', `Switched to sheet "${sheet}"`);
+      applyNewTable(response.data, `Switched to sheet "${sheet}"`);
     } catch (error) {
       handleError(error.response?.data?.error || 'Failed to switch sheet');
     } finally {
@@ -167,27 +190,9 @@ function App() {
         params: { format, scope },
         responseType: 'blob',
       });
-      const disposition = response.headers['content-disposition'] || '';
-      const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
-      const filename = match ? decodeURIComponent(match[1]) : `export.${format}`;
-      const url = URL.createObjectURL(response.data);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      saveResponse(response, `export.${format}`);
     } catch (error) {
-      let message = 'Export failed';
-      if (error.response?.data instanceof Blob) {
-        try {
-          message = JSON.parse(await error.response.data.text()).error || message;
-        } catch (parseError) {
-          // keep the generic message
-        }
-      }
-      handleError(message);
+      handleError(await blobErrorMessage(error, 'Export failed'));
     } finally {
       setIsExporting(false);
     }
@@ -276,6 +281,9 @@ function App() {
 
                 <Box sx={{ flexGrow: 1 }} />
 
+                <Button size="small" startIcon={<Tune />} onClick={() => setSettingsOpen(true)}>
+                  Import settings
+                </Button>
                 <Button
                   size="small"
                   variant="outlined"
@@ -294,6 +302,17 @@ function App() {
                 </Menu>
               </Box>
 
+              <ImportReport report={dataset.import_report} onOpenSettings={() => setSettingsOpen(true)} />
+              <ImportSettings
+                open={settingsOpen}
+                isDelimited={dataset.sheet_names.length === 0}
+                onClose={() => setSettingsOpen(false)}
+                onApplied={(payload) => {
+                  setSettingsOpen(false);
+                  applyNewTable(payload, 'The file was read again');
+                }}
+              />
+
               <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
                 <Tabs
                   value={tabValue}
@@ -306,6 +325,7 @@ function App() {
                   <Tab label="Profile" />
                   <Tab label="Column Management" />
                   <Tab label="Filters" />
+                  <Tab label="Pivot Table" />
                   <Tab label="Visualizations" />
                 </Tabs>
               </Box>
@@ -315,12 +335,14 @@ function App() {
                   data={dataset}
                   columnInfo={columnInfo}
                   refreshKey={refreshKey}
+                  issue={issue}
+                  onCloseIssue={() => setIssue(null)}
                   onError={handleError}
                 />
               </TabPanel>
 
               <TabPanel value={tabValue} index={1}>
-                <DataProfile refreshKey={refreshKey} onError={handleError} />
+                <DataProfile refreshKey={refreshKey} onError={handleError} onShowRows={showIssueRows} />
               </TabPanel>
 
               <TabPanel value={tabValue} index={2}>
@@ -338,6 +360,15 @@ function App() {
                   columnInfo={columnInfo}
                   onDatasetUpdate={applyDatasetState}
                   onNotice={notify}
+                  onError={handleError}
+                />
+              </TabPanel>
+
+              <TabPanel value={tabValue} index={4} keepMounted>
+                <PivotTable
+                  data={dataset}
+                  columnInfo={columnInfo}
+                  refreshKey={refreshKey}
                   onError={handleError}
                 />
               </TabPanel>

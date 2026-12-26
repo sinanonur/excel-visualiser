@@ -11,9 +11,8 @@ import {
   TableSortLabel,
   Paper,
   Chip,
-  Grid,
-  Card,
-  CardContent,
+  Alert,
+  Link,
   Pagination,
   TextField,
   InputAdornment,
@@ -26,6 +25,7 @@ import {
 import { Search } from '@mui/icons-material';
 import axios from 'axios';
 import API_BASE_URL from '../config';
+import { blobErrorMessage, saveResponse } from '../download';
 
 const TYPE_COLORS = {
   'numeric': 'primary',
@@ -48,7 +48,7 @@ const TYPE_ICONS = {
 const getTypeColor = (type) => TYPE_COLORS[type] || 'default';
 const getTypeIcon = (type) => TYPE_ICONS[type] || '❓';
 
-const DataPreview = ({ data, columnInfo, refreshKey, onError }) => {
+const DataPreview = ({ data, columnInfo, refreshKey, issue, onCloseIssue, onError }) => {
   const [page, setPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(25);
   const [sort, setSort] = useState({ column: null, direction: 'asc' });
@@ -66,6 +66,10 @@ const DataPreview = ({ data, columnInfo, refreshKey, onError }) => {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const issueKind = issue?.kind;
+  const issueColumn = issue?.column;
+  useEffect(() => setPage(1), [issueKind, issueColumn]);
+
   // A sort column that no longer exists (new file or sheet) must be dropped.
   const sortColumn = sort.column && data.columns.includes(sort.column) ? sort.column : null;
 
@@ -81,6 +85,8 @@ const DataPreview = ({ data, columnInfo, refreshKey, onError }) => {
             sort_by: sortColumn || undefined,
             sort_dir: sort.direction,
             search: search || undefined,
+            issue: issueKind || undefined,
+            issue_column: issueColumn || undefined,
           },
         });
         if (!cancelled) {
@@ -100,7 +106,7 @@ const DataPreview = ({ data, columnInfo, refreshKey, onError }) => {
     return () => {
       cancelled = true;
     };
-  }, [refreshKey, page, rowsPerPage, sortColumn, sort.direction, search, onError]);
+  }, [refreshKey, page, rowsPerPage, sortColumn, sort.direction, search, issueKind, issueColumn, onError]);
 
   const handleSort = (column) => {
     setSort((previous) => {
@@ -118,75 +124,38 @@ const DataPreview = ({ data, columnInfo, refreshKey, onError }) => {
     return String(value);
   };
 
-  const totalRows = data.total_rows ?? data.shape[0];
-  const rowSummary = data.has_filters
-    ? `${data.filtered_rows.toLocaleString()} of ${totalRows.toLocaleString()}`
-    : totalRows.toLocaleString();
+  const exportIssue = async () => {
+    try {
+      const response = await axios.get(`${API_BASE_URL}/export`, {
+        params: { format: 'csv', issue: issue.kind, issue_column: issue.column || undefined },
+        responseType: 'blob',
+      });
+      saveResponse(response, 'rows.csv');
+    } catch (error) {
+      onError?.(await blobErrorMessage(error, 'Export failed'));
+    }
+  };
 
   return (
     <Box>
-      <Typography variant="h5" gutterBottom>
-        Data Overview
-      </Typography>
-
-      <Grid container spacing={3} sx={{ mb: 3 }}>
-        <Grid item xs={12} sm={6} md={3}>
-          <Card>
-            <CardContent>
-              <Typography color="textSecondary" gutterBottom>
-                {data.has_filters ? 'Rows (filtered)' : 'Total Rows'}
-              </Typography>
-              <Typography variant="h4" data-testid="row-summary">
-                {rowSummary}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={3}>
-          <Card>
-            <CardContent>
-              <Typography color="textSecondary" gutterBottom>
-                Total Columns
-              </Typography>
-              <Typography variant="h4">
-                {data.columns.length}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={3}>
-          <Card>
-            <CardContent>
-              <Typography color="textSecondary" gutterBottom>
-                Columns with Lists
-              </Typography>
-              <Typography variant="h4">
-                {Object.values(columnInfo).filter(info => info.has_lists).length}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={3}>
-          <Card>
-            <CardContent>
-              <Typography color="textSecondary" gutterBottom>
-                Data Types
-              </Typography>
-              <Typography variant="h4">
-                {new Set(Object.values(columnInfo).map(info => info.type)).size}
-              </Typography>
-            </CardContent>
-          </Card>
-        </Grid>
-      </Grid>
+      {issue && (
+        <Alert
+          severity="info"
+          sx={{ mb: 2 }}
+          onClose={onCloseIssue}
+          data-testid="issue-banner"
+        >
+          {result.total_rows.toLocaleString()} {result.total_rows === 1 ? 'row' : 'rows'} behind this alert: {issue.message}
+          {issue.kind === 'duplicates' ? '. Every copy is shown, next to each other' : ''}
+          {' '}
+          <Link component="button" type="button" onClick={exportIssue} sx={{ verticalAlign: 'baseline' }}>
+            Export these rows
+          </Link>
+        </Alert>
+      )}
 
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 2, mb: 2 }}>
-        <Typography variant="h6" sx={{ flexGrow: 1 }}>
-          Data Preview
-        </Typography>
+        <Box sx={{ flexGrow: 1 }} />
         <TextField
           size="small"
           placeholder="Search all columns..."

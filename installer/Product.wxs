@@ -248,6 +248,10 @@
         <File Id="BackendApp" Source="backend\app.py" KeyPath="yes" />
         <File Id="BackendProcessing" Source="backend\processing.py" />
         <File Id="BackendPlots" Source="backend\plots.py" />
+        <File Id="BackendImporter" Source="backend\importer.py" />
+        <File Id="BackendFormats" Source="backend\formats.py" />
+        <File Id="BackendPivot" Source="backend\pivot.py" />
+        <File Id="BackendOrdering" Source="backend\ordering.py" />
         <File Id="BackendTestLLMPlot" Source="backend\test_llm_plot.py" />
       </Component>
     </ComponentGroup>
@@ -278,6 +282,7 @@
         <File Id="IndexJs" Source="src\index.js" />
         <File Id="IndexCss" Source="src\index.css" />
         <File Id="ConfigJs" Source="src\config.js" />
+        <File Id="DownloadJs" Source="src\download.js" />
       </Component>
     </ComponentGroup>
 
@@ -290,6 +295,9 @@
         <File Id="ColumnManager" Source="src\components\ColumnManager.js" />
         <File Id="FilterManager" Source="src\components\FilterManager.js" />
         <File Id="PlotGenerator" Source="src\components\PlotGenerator.js" />
+        <File Id="PivotTable" Source="src\components\PivotTable.js" />
+        <File Id="ImportReport" Source="src\components\ImportReport.js" />
+        <File Id="ImportSettings" Source="src\components\ImportSettings.js" />
       </Component>
     </ComponentGroup>
 

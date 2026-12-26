@@ -28,6 +28,8 @@ PREVIEW_COLUMNS = 40
 _TOTAL_LABEL = re.compile(
     r'^\W*(?:(?:grand|sub|overall|genel|ara|alt)?[\s-]*(?:totals?|toplam[ıi]?)|sum|summe|gesamt(?:summe)?)\b'
     r'|\b(?:totals?|toplam[ıi]?|summe)\W*$', re.IGNORECASE)
+_TOTAL_ONLY = re.compile(r'^\W*(?:(?:grand|sub|overall|genel|ara|alt)?[\s-]*(?:totals?|toplam)|sum|summe|gesamt)\W*$',
+                         re.IGNORECASE)
 _NOTE = re.compile(r'^\W*(?:source|notes?|generated|printed|exported|kaynak|not|quelle)\b\s*[:.\-]|^\s*[*†]',
                    re.IGNORECASE)
 
@@ -39,7 +41,7 @@ class ImportProblem(ValueError):
 @dataclass
 class ImportOptions:
     """User choices; the defaults mean "work it out"."""
-    delimiter: str = 'auto'
+    delimiter: str = 'auto'       # 'none' for a single column
     encoding: str = 'auto'
     header_row: object = 'auto'   # 'auto', 0 for "no header row", or a 1-based row number
     totals: str = 'drop'          # 'drop' or 'keep'
@@ -50,7 +52,7 @@ class ImportOptions:
     def updated(self, changes):
         """A validated copy with ``changes`` applied."""
         allowed = {
-            'delimiter': ('auto',) + DELIMITERS, 'encoding': ('auto',) + ENCODINGS,
+            'delimiter': ('auto', 'none') + DELIMITERS, 'encoding': ('auto',) + ENCODINGS,
             'totals': ('drop', 'keep'), 'fill_merged': (True, False),
             'decimal': ('auto', 'point', 'comma'), 'date_order': ('auto', 'mdy', 'dmy'),
         }
@@ -131,9 +133,12 @@ def sniff_delimiter(text):
             continue
         common = max(set(multi), key=lambda width: (multi.count(width) * width, width))
         fitting = [row for row in rows if len(row) == common]
-        if delimiter == ',' and len(rows) > 1 and common == 2 and len(rows[0]) == 1 \
-                and all(re.fullmatch(r'\s*[+-]?\d+,\d+\s*', ','.join(row)) for row in rows[1:] if len(row) > 1):
-            continue  # one column of decimal commas: "price", "1,5", "2,75"
+        if delimiter == ',' and len(rows) > 1 and len(rows[0]) == 1 \
+                and all(_is_number(','.join(row)) for row in rows[1:]):
+            continue  # one column of numbers: "price", "1,5" or "1,234.50"
+        if delimiter == ',' and len(rows[0]) == 1 \
+                and all(cell[:1] == ' ' for row in rows for cell in row[1:]):
+            continue  # one column of names: "name", "Smith, J"
         consistency = len(fitting) / len(rows)
         others = [item for item in DELIMITERS if item not in (delimiter, ',')]
         cells = [cell for row in fitting[:100] for cell in row]
@@ -142,7 +147,7 @@ def sniff_delimiter(text):
                     for cell in cells) / len(cells)
         score = consistency * clean * (common - 1) / common
         # Prose with commas in some rows is not a table.
-        if consistency >= 0.5 and score > best_score:
+        if consistency > 0.5 and score > best_score:
             best, best_score = delimiter, score
     return best
 
@@ -154,6 +159,8 @@ def read_delimited(content, options, extension='.csv'):
     delimiter = options.delimiter
     if delimiter == 'auto':
         delimiter = '\t' if extension == '.tsv' else sniff_delimiter(text)
+    elif delimiter == 'none':
+        delimiter = None
     csv.field_size_limit(10_000_000)
     try:
         # With one column, split on a character that cannot occur.
@@ -330,10 +337,12 @@ def _find_totals(rows, decimal):
 
     width = len(rows[0][1])
     overall, section = [0.0] * width, [0.0] * width
+    has_numbers = any(number(cell) is not None for _, row in rows[:100] for cell in row)
     confirmed, unclear, seen = [], [], 0
     for i, (_, row) in enumerate(rows):
         values = [number(cell) for cell in row]
-        if i in candidates and seen and _filled(row) == 1:
+        if i in candidates and seen and has_numbers and _filled(row) == 1 \
+                and _TOTAL_ONLY.match(str(next(cell for cell in row if cell is not None))):
             confirmed.append(i)  # a label without numbers, such as a formula that was never calculated
             continue
         if i in candidates and seen:
