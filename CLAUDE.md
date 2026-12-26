@@ -137,12 +137,12 @@ Create optimized production package (requires Python/Node.js on target system):
 - The build environment (`standalone-build/`) and PyInstaller work folder (`pyinstaller-work/`) stay outside the package
 - `python scripts/smoke_standalone.py <path to executable>` checks a build; CI runs it on Linux and Windows
 
-**Size, measured 13.11.2026:** Linux 179 MB unpacked, 75 MB as `.tar.gz`; Windows (CI build) 156 MB unpacked, 68 MB as `.zip`. CI prints the current size in its Package size step.
+**Size:** Linux 196 MB unpacked, 84 MB as `.tar.gz` (measured 26.12.2026); Windows 156 MB unpacked, 68 MB as `.zip` (CI build of 13.11.2026, before the newer pandas; expect more). CI prints the current size in its Package size step.
 
 **Size comparison:**
 - Repository (source code only): ~2 MB
 - Production build (requires Python/Node): 50-100 MB
-- **Standalone build: 156-179 MB unpacked, 68-75 MB compressed (Windows-Linux)** ⭐
+- **Standalone build: about 160-200 MB unpacked, 70-84 MB compressed** ⭐
 - Docker image: 500-700 MB
 - Full dev install (local dependencies): 400-600 MB
 
@@ -434,7 +434,7 @@ The repository is designed to be compact and efficient:
    - Features: One-click install, no technical knowledge needed
 
 2. **Standalone Build (BEST FOR CROSS-PLATFORM)** ⭐
-   - Unpacked: 156 MB (Windows) / 179 MB (Linux); compressed: 68 / 75 MB (measured 13.11.2026)
+   - Unpacked: about 160 MB (Windows) / 196 MB (Linux); compressed: about 70 / 84 MB
    - Includes: Python runtime + all libraries + compiled executable
    - Requirements: NONE - fully self-contained!
    - Best for: End-user distribution, non-technical users, portable apps
@@ -599,7 +599,7 @@ excel-visualiser/
 
 **Build Outputs (not in Git):**
 ```
-standalone/                  # Standalone build (179 MB on Linux)
+standalone/                  # Standalone build (196 MB on Linux)
 ├── runtime/                # Executable: Python, libraries, backend and web page
 ├── launch.sh / launch.bat / launch.ps1  # Start it and open the browser
 └── README.txt             # User instructions
