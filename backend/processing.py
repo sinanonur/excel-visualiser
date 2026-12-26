@@ -2,7 +2,8 @@
 
 Three frames are kept so that every operation has one obvious source:
 
-* ``raw_data``      - values exactly as loaded (plus expanded list columns).
+* ``raw_data``      - values as they are in the table the importer found (plus
+                      expanded list columns); cells of a CSV stay text here.
                       Type overrides always convert from here, so switching a
                       column to numeric and back to text loses nothing.
 * ``original_data`` - the typed, *unfiltered* working frame.
@@ -14,6 +15,7 @@ Three frames are kept so that every operation has one obvious source:
 import ast
 import datetime as dt
 import decimal
+import gc
 import math
 import os
 import re
@@ -24,7 +26,11 @@ from io import BytesIO
 import numpy as np
 import pandas as pd
 
-from plots import PlotError, build_plot, figure_to_json
+from formats import Context, clean_text, describe, is_missing_text, parse_dates, parse_number, parse_numbers
+from importer import (NOTE_TEXT, ImportOptions, ImportProblem, column_notes, import_table, open_workbook,
+                      read_delimited, read_sheet)
+from pivot import build_pivot, pivot_frame
+from plots import PlotError, build_plot, figure_to_json, is_groupable
 
 COLUMN_TYPES = ('numeric', 'categorical', 'text', 'datetime', 'boolean')
 EXCEL_EXTENSIONS = ('.xlsx', '.xlsm', '.xls')
@@ -47,14 +53,12 @@ HIGH_CORRELATION = 0.9
 CORRELATION_LIST_MIN = 0.5
 MOSTLY_NUMERIC_SHARE = 0.8
 MAX_CORRELATION_COLUMNS = 30
+# Alerts about particular rows, which DataProcessor.issue_rows can show.
+ROW_ALERTS = ('missing', 'duplicates', 'outliers', 'mixed_types')
 
 _TRUE_WORDS = {'true', 't', 'yes', 'y', '1', '1.0', 'on'}
 _FALSE_WORDS = {'false', 'f', 'no', 'n', '0', '0.0', 'off'}
 
-_DATE_PATTERN = re.compile(
-    r'^\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})'
-    r'([T\s]\d{1,2}:\d{2}(:\d{2})?(\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?)?\s*$'
-)
 _LIST_PATTERN = re.compile(r'^\s*(\[.*\]|\{.*\})\s*$', re.DOTALL)
 
 
@@ -205,22 +209,6 @@ def _normalise_columns(frame):
     return frame
 
 
-def _read_delimited(content, extension):
-    """Read CSV/TSV text, sniffing the delimiter and tolerating legacy encodings."""
-    separator = '\t' if extension == '.tsv' else None
-    last_error = None
-    for encoding in ('utf-8-sig', 'cp1252', 'latin-1'):
-        try:
-            return pd.read_csv(BytesIO(content), sep=separator, engine='python', encoding=encoding)
-        except UnicodeDecodeError as exc:
-            last_error = exc
-        except pd.errors.EmptyDataError:
-            raise DataError('The file is empty')
-        except Exception as exc:
-            raise DataError(f'Could not read the file: {exc}')
-    raise DataError(f'Could not decode the file: {last_error}')
-
-
 def parse_list_cell(value):
     """Split a ``[a, b]`` / ``{a, b}`` cell into items.
 
@@ -265,7 +253,7 @@ def _to_boolean(series):
     return converted.astype(bool) if converted.notna().all() and len(converted) else converted
 
 
-def _to_datetime(series):
+def _to_datetime(series, context=None):
     if pd.api.types.is_datetime64_any_dtype(series):
         converted = series
     elif pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
@@ -274,49 +262,74 @@ def _to_datetime(series):
         plausible = numeric.where((numeric >= 1) & (numeric <= 2_958_465))
         converted = pd.to_datetime(plausible, unit='D', origin='1899-12-30', errors='coerce')
     else:
-        converted = _parse_date_strings(series)
+        converted = parse_dates(series, context)
     if getattr(converted.dt, 'tz', None) is not None:
         converted = converted.dt.tz_localize(None)
-    return converted
+    return converted.astype('datetime64[ns]')
 
 
-def _parse_date_strings(series):
-    """Parse text dates, trying month-first then day-first and keeping the better."""
-    best = None
-    for dayfirst in (False, True):
-        try:
-            parsed = pd.to_datetime(series, errors='coerce', dayfirst=dayfirst, utc=False)
-        except (ValueError, TypeError, OverflowError):
-            continue
-        if not pd.api.types.is_datetime64_any_dtype(parsed):
-            try:
-                parsed = pd.to_datetime(series, errors='coerce', dayfirst=dayfirst, utc=True)
-            except (ValueError, TypeError, OverflowError):
-                continue
-        if best is None or parsed.notna().sum() > best.notna().sum():
-            best = parsed
-        if best.notna().sum() == series.notna().sum():
-            break
-    if best is None:
-        best = pd.Series(pd.NaT, index=series.index, dtype='datetime64[ns]')
-    return best
-
-
-def convert_series(series, new_type):
+def convert_series(series, new_type, context=None):
     """Convert ``series`` to ``new_type``; returns ``(converted, failed_count)``."""
     if new_type == 'numeric':
         source = series.astype(float) if pd.api.types.is_bool_dtype(series) else series
         if pd.api.types.is_datetime64_any_dtype(source):
             raise DataError('Date columns cannot be converted to numbers')
-        converted = pd.to_numeric(source, errors='coerce')
+        converted = parse_numbers(source, context)
     elif new_type == 'datetime':
-        converted = _to_datetime(series)
+        converted = _to_datetime(series, context)
     elif new_type == 'boolean':
         converted = _to_boolean(series)
     else:
-        return series.copy(), 0
-    failed = int(converted.isna().sum() - series.isna().sum())
-    return converted, max(failed, 0)
+        return clean_text(series), 0
+    failed = int((converted.isna() & ~_missing(series)).sum())
+    return converted, failed
+
+
+def _missing(series):
+    """Cells without a value, including text such as "N/A"."""
+    return series.isna() | series.map(is_missing_text) if series.dtype == object else series.isna()
+
+
+def _outliers(series):
+    """Values outside the 1.5×IQR fences, as a mask."""
+    values = pd.to_numeric(series, errors='coerce').astype(float).replace([np.inf, -np.inf], np.nan)
+    q1, q3 = values.quantile(0.25), values.quantile(0.75)
+    spread = q3 - q1
+    if not spread > 0:
+        return pd.Series(False, index=series.index)
+    return (values < q1 - 1.5 * spread) | (values > q3 + 1.5 * spread)
+
+
+def _stray_values(series):
+    """Cells that are not numbers in a text column that is mostly numbers."""
+    return series.notna() & parse_numbers(series).isna()
+
+
+def _duplicated(frame, keep='first'):
+    try:
+        return frame.duplicated(keep=keep)
+    except TypeError:  # unhashable cell values
+        return frame.astype(str).duplicated(keep=keep)
+
+
+def _serialise(frame, stem, file_format, sheet):
+    if file_format == 'csv':
+        # utf-8-sig so Excel opens non-ASCII text correctly.
+        payload = frame.to_csv(index=False).encode('utf-8-sig')
+        return payload, f'{stem}.csv', 'text/csv'
+
+    if file_format == 'xlsx':
+        if len(frame) >= EXCEL_MAX_ROWS:
+            raise DataError('Too many rows for an Excel sheet; export as CSV instead')
+        buffer = BytesIO()
+        try:
+            frame.to_excel(buffer, index=False, sheet_name=sheet)
+        except Exception as exc:
+            raise DataError(f'Could not write Excel file ({exc}); export as CSV instead')
+        return (buffer.getvalue(), f'{stem}.xlsx',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+    raise DataError('Export format must be "csv" or "xlsx"')
 
 
 # ---------------------------------------------------------------------------
@@ -340,52 +353,123 @@ class DataProcessor:
         self.file_content = None
         self.sheet_names = []
         self.active_sheet = None
+        self.import_options = {}      # sheet name (None for CSV) -> ImportOptions
+        self.import_decisions = []    # what the importer changed in the table
+        self.import_settings = {}
+        self.import_preview = {}
+        self.context = Context()
+        self._descriptions = {}
+        self._column_notes = {}
 
     # -- loading ------------------------------------------------------------
 
-    def load_file(self, content, filename, sheet=None):
-        """Load a spreadsheet or delimited file. Raises DataError on bad input."""
+    def load_file(self, content, filename, sheet=None, import_options=None):
+        """Load a spreadsheet or delimited file. Raises DataError on bad input
+        and then leaves the current dataset untouched.
+
+        ``import_options`` maps sheet names to ``ImportOptions``.
+        """
+        # Reading creates millions of small objects at once; scanning them for
+        # garbage in between takes about a quarter of the time and finds nothing.
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            return self._load(content, filename, sheet, import_options or {})
+        finally:
+            if collecting:
+                gc.enable()
+
+    def _load(self, content, filename, sheet, import_options):
         extension = os.path.splitext(filename or '')[1].lower()
         sheet_names, active_sheet = [], None
+        try:
+            if extension in DELIMITED_EXTENSIONS:
+                options = import_options.get(None) or ImportOptions()
+                grid, delimiter, encoding = read_delimited(content, options, extension)
+                result = import_table(grid, options=options, delimiter=delimiter, encoding=encoding)
+            elif extension in EXCEL_EXTENSIONS:
+                book = open_workbook(content)
+                sheet_names = [str(name) for name in book.sheet_names]
+                if not sheet_names:
+                    raise DataError('The workbook has no sheets')
+                active_sheet = sheet_names[0] if sheet in (None, '') else str(sheet)
+                if active_sheet not in sheet_names:
+                    raise DataError(f'Sheet "{active_sheet}" not found in the workbook')
+                options = import_options.get(active_sheet) or ImportOptions()
+                grid, merged = read_sheet(book, active_sheet)
+                result = import_table(grid, merged, options)
+            else:
+                raise DataError('Unsupported file type. Upload .xlsx, .xls, .xlsm, .csv or .tsv')
+        except ImportProblem as exc:
+            message = str(exc)
+            if message == 'has no columns':
+                message = f'Sheet "{active_sheet}" has no columns' if active_sheet else 'The file has no columns'
+            raise DataError(message)
 
-        if extension in DELIMITED_EXTENSIONS:
-            frame = _read_delimited(content, extension)
-        elif extension in EXCEL_EXTENSIONS:
-            try:
-                book = pd.ExcelFile(BytesIO(content))
-            except ImportError as exc:
-                raise DataError(f'This Excel format needs an extra package: {exc}')
-            except Exception as exc:
-                raise DataError(f'Could not read the Excel file: {exc}')
-            sheet_names = [str(name) for name in book.sheet_names]
-            if not sheet_names:
-                raise DataError('The workbook has no sheets')
-            active_sheet = sheet_names[0] if sheet in (None, '') else str(sheet)
-            if active_sheet not in sheet_names:
-                raise DataError(f'Sheet "{active_sheet}" not found in the workbook')
-            try:
-                frame = book.parse(book.sheet_names[sheet_names.index(active_sheet)])
-            except Exception as exc:
-                raise DataError(f'Could not read sheet "{active_sheet}": {exc}')
-        else:
-            raise DataError('Unsupported file type. Upload .xlsx, .xls, .xlsm, .csv or .tsv')
-
-        if frame.shape[1] == 0:
-            where = f'Sheet "{active_sheet}"' if active_sheet else 'The file'
-            raise DataError(f'{where} has no columns')
-
-        frame = _normalise_columns(frame).reset_index(drop=True)
+        frame = _normalise_columns(result.frame)
 
         self.reset()
         self.file_content = content
         self.file_name = filename
         self.sheet_names = sheet_names
         self.active_sheet = active_sheet
+        self.import_options = dict(import_options)
+        self.import_decisions = result.decisions
+        self.import_settings = result.settings
+        self.import_preview = result.preview
+        self.context = result.context
+        self._descriptions = {frame.columns[i]: found for i, found in result.descriptions.items()}
         self.raw_data = frame
         self.original_data = frame.copy()
         self.detect_column_types()
         self.data = self.original_data
         return True
+
+    def _reload(self, sheet, import_options):
+        """Read the current file again; returns how many filters were dropped."""
+        file_hash, filters = self.file_hash, len(self.active_filters)
+        self.load_file(self.file_content, self.file_name, sheet=sheet, import_options=import_options)
+        self.file_hash = file_hash
+        self.restore_overrides()
+        return filters
+
+    def change_import(self, changes):
+        """Read the current sheet again with different import settings."""
+        if self.file_content is None:
+            raise DataError('Load a file first')
+        current = self.import_options.get(self.active_sheet) or ImportOptions()
+        try:
+            options = current.updated(changes)
+        except ImportProblem as exc:
+            raise DataError(str(exc))
+        return self._reload(self.active_sheet, {**self.import_options, self.active_sheet: options})
+
+    def import_report(self):
+        """What the importer did, for the user: info first-hand, checks flagged."""
+        grouped = {}
+        for column, notes in self._column_notes.items():
+            if column in self.type_overrides or column not in self.original_data.columns:
+                continue
+            for level, kind in notes:
+                grouped.setdefault((level, kind), []).append(column)
+        decisions = [dict(item) for item in self.import_decisions]
+        for (level, kind), columns in grouped.items():
+            names = ', '.join(f'"{name}"' for name in columns[:6]) + (' …' if len(columns) > 6 else '')
+            details = self._ambiguity(kind, columns[0]) if kind.startswith('ambiguous') else {}
+            decisions.append({'level': level, 'kind': kind, 'columns': columns,
+                              'message': NOTE_TEXT[kind].format(columns=names, **details)})
+        decisions.sort(key=lambda item: item['level'] != 'check')
+        return {'decisions': decisions, 'settings': self.import_settings}
+
+    def _ambiguity(self, kind, column):
+        """How the example value was read and how it could have been read."""
+        example = self._descriptions[column].example
+        if 'number' in kind:
+            style = self.context.decimal
+            other = 'comma' if style == 'point' else 'point'
+            return {'example': example, 'value': parse_number(example, style), 'other': parse_number(example, other)}
+        value = parse_dates(pd.Series([example], dtype=object), self.context).iloc[0]
+        return {'example': example, 'value': f'{value.day} {value:%B %Y}'}
 
     def load_excel(self, file_content):
         """Backwards-compatible wrapper: load .xlsx bytes, return success flag."""
@@ -396,12 +480,10 @@ class DataProcessor:
             return False
 
     def select_sheet(self, sheet):
+        """Switch sheets; returns how many filters were dropped."""
         if not self.file_content or not self.sheet_names:
             raise DataError('The loaded file has no sheets to switch between')
-        file_hash = self.file_hash
-        self.load_file(self.file_content, self.file_name, sheet=sheet)
-        self.file_hash = file_hash
-        self.restore_overrides()
+        return self._reload(sheet, self.import_options)
 
     @property
     def cache_key(self):
@@ -428,14 +510,15 @@ class DataProcessor:
         for col in columns:
             override = self.type_overrides.get(col)
             if override:
-                converted, _ = convert_series(self.raw_data[col], override)
+                converted, _ = convert_series(self.raw_data[col], override, self.context)
                 col_type = override
             else:
-                converted, col_type = self._infer_column(self.raw_data[col])
+                converted, col_type = self._infer_column(self.raw_data[col], col)
             self.original_data[col] = converted
             self.column_info[col] = self._describe_column(col, col_type, bool(override))
 
-    def _infer_column(self, series):
+    def _infer_column(self, series, name=None):
+        self._column_notes.pop(name, None)
         non_null = series.dropna()
         if non_null.empty:
             return series, 'empty'
@@ -452,25 +535,31 @@ class DataProcessor:
         if inferred in ('datetime', 'date', 'datetime64'):
             return _to_datetime(series), 'datetime'
 
-        numeric = pd.to_numeric(non_null, errors='coerce')
-        if numeric.notna().all():
-            return pd.to_numeric(series, errors='coerce'), 'numeric'
-
-        if inferred == 'string' and self._looks_like_dates(non_null):
-            parsed = _to_datetime(series)
-            if parsed.notna().sum() >= 0.95 * len(non_null):
+        found = self._descriptions.get(name)
+        if found is None:
+            found = self._descriptions[name] = describe(series)
+        self._column_notes[name] = column_notes(found, self.context)
+        if found.kind == 'number':
+            return parse_numbers(series, self.context), 'numeric'
+        if found.kind == 'date':
+            parsed = _to_datetime(series, self.context)
+            present = ~_missing(series)
+            if parsed.notna().sum() >= 0.95 * present.sum():
+                if (parsed.isna() & present).any():
+                    self._column_notes[name].append(('check', 'unreadable_dates'))
                 return parsed, 'datetime'
+            self._column_notes[name] = []
+        if found.kind == 'boolean':
+            return _to_boolean(series), 'boolean'
 
+        series = clean_text(series)
+        non_null = series.dropna()
+        if non_null.empty:
+            return series, 'empty'
         unique = self._count_unique(non_null)
         ratio = unique / max(len(series), 1)
         is_categorical = unique < 4 or ratio < 0.1 or (unique <= 20 and ratio <= 0.5)
         return series, 'categorical' if is_categorical else 'text'
-
-    @staticmethod
-    def _looks_like_dates(non_null):
-        sample = non_null.head(200).astype(str)
-        matches = sum(1 for value in sample if _DATE_PATTERN.match(value))
-        return matches >= 0.95 * len(sample)
 
     @staticmethod
     def _count_unique(series):
@@ -489,6 +578,7 @@ class DataProcessor:
             'unique_values': self._count_unique(non_null),
             'null_count': int(series.isna().sum()),
             'user_set': user_set,
+            'groupable': is_groupable(col_type, series),
         }
 
     def detect_lists_or_sets(self, series):
@@ -509,8 +599,8 @@ class DataProcessor:
 
         has_raw = self.raw_data is not None and column in self.raw_data.columns
         source = self.raw_data[column] if has_raw else self.original_data[column]
-        converted, failed = convert_series(source, new_type)
-        non_null = int(source.notna().sum())
+        converted, failed = convert_series(source, new_type, self.context)
+        non_null = int((~_missing(source)).sum())
         if non_null and failed >= non_null:
             raise DataError(f'None of the values in "{column}" can be read as {new_type}')
 
@@ -564,6 +654,7 @@ class DataProcessor:
             self.raw_data[name] = values
             self.original_data[name] = values
             self.type_overrides.pop(name, None)
+            self._descriptions.pop(name, None)
         self.detect_column_types(list(new_columns))
         self._refilter()
         return list(new_columns)
@@ -727,9 +818,34 @@ class DataProcessor:
 
     # -- preview / export ---------------------------------------------------
 
-    def get_page(self, page=1, per_page=50, sort_by=None, sort_dir='asc', search=None):
-        """One page of the filtered data, optionally searched and sorted."""
+    def issue_rows(self, kind, column=None):
+        """The filtered rows behind a profile alert; the same rule raises the alert."""
         frame = self.data
+        if kind == 'duplicates':
+            # Every copy, so the rows can be compared with each other.
+            return frame[_duplicated(frame, keep=False)]
+        if column not in frame.columns:
+            raise DataError(f'Column "{column}" does not exist')
+        series = frame[column]
+        if kind == 'missing':
+            return frame[series.isna()]
+        if kind == 'outliers':
+            return frame[_outliers(series)]
+        if kind == 'mixed_types':
+            return frame[_stray_values(series)]
+        raise DataError(f'There are no rows to show for "{kind}"')
+
+    def get_page(self, page=1, per_page=50, sort_by=None, sort_dir='asc', search=None,
+                 issue=None, issue_column=None):
+        """One page of the filtered data, optionally searched and sorted.
+
+        ``issue`` narrows it to the rows behind a profile alert.
+        """
+        frame = self.issue_rows(issue, issue_column) if issue else self.data
+        if issue == 'duplicates' and not sort_by and len(frame):
+            # Copies next to each other.
+            keys = frame.astype(str).agg('\x1f'.join, axis=1)
+            frame = frame.loc[keys.sort_values(kind='stable').index]
         per_page = max(1, min(int(per_page or 50), 500))
 
         if search:
@@ -765,30 +881,24 @@ class DataProcessor:
             'total_pages': total_pages,
         }
 
-    def export(self, file_format='csv', scope='filtered'):
+    def pivot(self, config):
+        return build_pivot(self.data, self.column_info, config)
+
+    def export_pivot(self, config, file_format='csv'):
+        stem = os.path.splitext(os.path.basename(self.file_name or 'data'))[0] or 'data'
+        return _serialise(pivot_frame(self.pivot(config)), f'{stem}_pivot', file_format, 'Pivot')
+
+    def export(self, file_format='csv', scope='filtered', issue=None, issue_column=None):
         """Serialise the data. Returns ``(bytes, filename, mimetype)``."""
         frame = self.original_data if scope == 'all' else self.data
         stem = os.path.splitext(os.path.basename(self.file_name or 'data'))[0] or 'data'
         if scope != 'all' and self.active_filters:
             stem += '_filtered'
 
-        if file_format == 'csv':
-            # utf-8-sig so Excel opens non-ASCII text correctly.
-            payload = frame.to_csv(index=False).encode('utf-8-sig')
-            return payload, f'{stem}.csv', 'text/csv'
-
-        if file_format == 'xlsx':
-            if len(frame) >= EXCEL_MAX_ROWS:
-                raise DataError('Too many rows for an Excel sheet; export as CSV instead')
-            buffer = BytesIO()
-            try:
-                frame.to_excel(buffer, index=False, sheet_name='Data')
-            except Exception as exc:
-                raise DataError(f'Could not write Excel file ({exc}); export as CSV instead')
-            return (buffer.getvalue(), f'{stem}.xlsx',
-                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-
-        raise DataError('Export format must be "csv" or "xlsx"')
+        if issue:
+            frame = self.issue_rows(issue, issue_column)
+            stem += f'_{issue}'
+        return _serialise(frame, stem, file_format, 'Data')
 
     # -- state summary ------------------------------------------------------
 
@@ -801,6 +911,7 @@ class DataProcessor:
             'file_name': self.file_name,
             'sheet_names': self.sheet_names,
             'active_sheet': self.active_sheet,
+            'import_report': self.import_report(),
             **self.filter_status(),
         }
 
@@ -821,7 +932,8 @@ class DataProcessor:
         alerts, columns = [], []
 
         def alert(severity, column, kind, message):
-            alerts.append({'severity': severity, 'column': column, 'kind': kind, 'message': message})
+            alerts.append({'severity': severity, 'column': column, 'kind': kind, 'message': message,
+                           'has_rows': kind in ROW_ALERTS})
 
         for name in frame.columns:
             series = frame[name]
@@ -852,10 +964,7 @@ class DataProcessor:
 
         duplicate_rows = None
         if rows:
-            try:
-                duplicate_rows = int(frame.duplicated().sum())
-            except TypeError:
-                duplicate_rows = int(frame.astype(str).duplicated().sum())
+            duplicate_rows = int(_duplicated(frame).sum())
             if duplicate_rows:
                 alert('info', None, 'duplicates',
                       f'{duplicate_rows:,} duplicate rows ({round(100 * duplicate_rows / rows, 1)}%)')
@@ -898,8 +1007,7 @@ class DataProcessor:
             return
         name = entry['name']
         q1, median, q3 = (float(q) for q in values.quantile([0.25, 0.5, 0.75]))
-        iqr = q3 - q1
-        outliers = int(((values < q1 - 1.5 * iqr) | (values > q3 + 1.5 * iqr)).sum()) if iqr > 0 else 0
+        outliers = int(_outliers(values).sum())
         skew = float(values.skew()) if len(values) > 2 else None
         entry['stats'] = {
             'mean': _round(values.mean()), 'std': _round(values.std()) if len(values) > 1 else None,
@@ -954,10 +1062,10 @@ class DataProcessor:
             alert('info', name, 'high_cardinality',
                   f'{name}: {entry["unique"]:,} distinct categories (high cardinality)')
         if col_type in ('categorical', 'text') and non_null.dtype == object:
-            numeric = pd.to_numeric(text.str.strip(), errors='coerce')
-            share = float(numeric.notna().mean())
-            if MOSTLY_NUMERIC_SHARE <= share < 1:
-                bad = text[numeric.isna()]
+            sample = _stray_values(non_null.head(500))
+            stray = _stray_values(non_null) if sample.mean() < 0.5 else pd.Series(True, index=non_null.index)
+            if MOSTLY_NUMERIC_SHARE <= 1 - stray.mean() < 1:
+                bad = text[stray]
                 alert('warning', name, 'mixed_types',
                       f'{name}: looks numeric but {len(bad):,} values are not numbers (e.g. "{bad.iloc[0]}")')
 

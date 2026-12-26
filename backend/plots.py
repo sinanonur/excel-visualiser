@@ -15,6 +15,8 @@ import pandas as pd
 import plotly.graph_objs as go
 import plotly.utils
 
+from ordering import natural_order, sort_labels
+
 CATEGORY_TYPES = ('categorical', 'boolean')
 AGGREGATIONS = ('mean', 'sum', 'median', 'min', 'max', 'count')
 RESAMPLE_RULES = {'day': 'D', 'week': 'W', 'month': 'M', 'quarter': 'Q', 'year': 'Y'}
@@ -70,7 +72,18 @@ class _Context:
         return self.type_of(col) == 'numeric'
 
     def is_category(self, col):
-        return self.type_of(col) in CATEGORY_TYPES
+        """Categorical, boolean, or text with few enough different values to be one."""
+        return self.type_of(col) in CATEGORY_TYPES or (self.type_of(col) == 'text' and self.is_groupable(col))
+
+    def is_groupable(self, col):
+        return is_groupable(self.type_of(col), self.frame[col])
+
+    def text(self, col):
+        """Column as group labels (2021, not 2021.0); missing stays missing."""
+        values = self.frame[col]
+        if self.type_of(col) == 'numeric':
+            values = values.map(lambda v: int(v) if pd.notna(v) and float(v).is_integer() else v).astype(object)
+        return values.astype(str).where(self.frame[col].notna())
 
     def numeric(self, col):
         """Column as numbers; text and +/-infinity become missing."""
@@ -105,7 +118,7 @@ class _Context:
     def groups(self, col):
         """Distinct non-null group labels of ``col``, capped for readability."""
         labels = self.frame[col].dropna().astype(str)
-        values = sorted(labels.unique().tolist())
+        values = sort_labels(labels.unique().tolist())
         if len(values) > MAX_GROUPS:
             raise PlotError(
                 f'"{col}" has {len(values)} distinct values; pick a column with at most '
@@ -129,6 +142,28 @@ class _Context:
         if value < 1:
             raise PlotError('"top_n" must be at least 1')
         return value
+
+
+def is_groupable(col_type, series):
+    """Whether a column can label bars or groups: few different values, and whole
+    numbers if numeric (years, levels)."""
+    if col_type in CATEGORY_TYPES:
+        return True
+    if col_type not in ('text', 'numeric'):
+        return False
+    values = series.dropna()
+    try:
+        if not 0 < values.nunique() <= MAX_GROUPS:
+            return False
+    except TypeError:
+        return False
+    return col_type == 'text' or bool((pd.to_numeric(values, errors='coerce') % 1 == 0).all())
+
+
+def _by_label(table):
+    """Months, weekdays and years in calendar order; None if labels have no order."""
+    order = natural_order(table.index)
+    return None if order is None else table.loc[order]
 
 
 def _require_numeric(ctx, col):
@@ -202,14 +237,18 @@ def _histogram(ctx):
 def _bar(ctx):
     ctx.expect_columns(1, 2, 'Bar Chart')
     numeric, category = ctx.split()
-    frame = ctx.frame
     top_n = ctx.top_n()
+    if not category and ctx.is_groupable(ctx.columns[0]):
+        # Years or levels: numbers that label the bars.
+        category, numeric = ctx.columns[:1], ctx.columns[1:]
 
     if len(category) == 1 and not numeric:
         col = category[0]
-        counts = frame[col].dropna().astype(str).value_counts()
+        counts = ctx.text(col).dropna().value_counts()
         if top_n:
             counts = counts.head(top_n)
+        ordered = _by_label(counts)
+        counts = counts if ordered is None else ordered
         fig = go.Figure(go.Bar(x=counts.index.tolist(), y=counts.values))
         fig.update_layout(title=f'Bar Chart of {col}', xaxis_title=col, yaxis_title='Count',
                           xaxis_type='category')
@@ -217,12 +256,14 @@ def _bar(ctx):
 
     if len(category) == 2:
         first, second = ctx.columns
-        ctx.groups(second)
-        table = pd.crosstab(frame[first].astype(str).where(frame[first].notna()),
-                            frame[second].astype(str).where(frame[second].notna()))
+        _, levels = ctx.groups(second)
+        table = pd.crosstab(ctx.text(first), ctx.text(second))
+        table = table[[level for level in levels if level in table.columns]]
         if top_n:
             keep = table.sum(axis=1).sort_values(ascending=False).head(top_n).index
             table = table.loc[keep]
+        ordered = _by_label(table)
+        table = table if ordered is None else ordered
         stacked = bool(ctx.config.get('stacked', False))
         fig = go.Figure([go.Bar(name=str(level), x=table.index.tolist(), y=table[level])
                          for level in table.columns])
@@ -235,11 +276,13 @@ def _bar(ctx):
     if len(category) == 1 and len(numeric) == 1:
         cat_col, num_col = category[0], numeric[0]
         agg = ctx.aggregation()
-        data = pd.DataFrame({'group': frame[cat_col].astype(str).where(frame[cat_col].notna()),
+        data = pd.DataFrame({'group': ctx.text(cat_col),
                              'value': ctx.numeric(num_col)}).dropna(subset=['group'])
         summary = data.groupby('group')['value'].agg(agg).dropna().sort_values(ascending=False)
         if top_n:
             summary = summary.head(top_n)
+        ordered = _by_label(summary)
+        summary = summary if ordered is None else ordered
         if summary.empty:
             raise PlotError(f'No numeric values in "{num_col}" to aggregate')
         label = f'{agg.capitalize()} of {num_col}'
@@ -303,10 +346,14 @@ def _line(ctx):
     ctx.expect_columns(2, 1 + MAX_LINE_SERIES, 'Line Chart')
     x_col, y_cols = ctx.columns[0], ctx.columns[1:]
     x_type = ctx.type_of(x_col)
-    if x_type not in ('datetime', 'numeric'):
-        raise PlotError(f'The x-axis column "{x_col}" must be a date or numeric column (it is {x_type})')
     for col in y_cols:
         _require_numeric(ctx, col)
+    if x_type not in ('datetime', 'numeric'):
+        order = natural_order(ctx.text(x_col).dropna().unique()) if ctx.is_category(x_col) else None
+        if order is None:
+            raise PlotError(f'The x-axis column "{x_col}" must be a date or numeric column, or hold months or '
+                            f'weekdays (it is {x_type})')
+        return _line_over_labels(ctx, x_col, y_cols, order)
 
     x_values = pd.to_datetime(ctx.frame[x_col], errors='coerce') if x_type == 'datetime' else ctx.numeric(x_col)
     data = pd.DataFrame({col: ctx.numeric(col) for col in y_cols})
@@ -336,6 +383,19 @@ def _line(ctx):
         series = data[['__x__', col]].dropna()
         fig.add_trace(go.Scatter(x=series['__x__'], y=series[col], mode='lines+markers', name=col))
     fig.update_layout(title=f'{", ".join(y_cols)} over {x_col}{suffix}', xaxis_title=x_col,
+                      yaxis_title=y_cols[0] if len(y_cols) == 1 else 'Value')
+    return fig
+
+
+def _line_over_labels(ctx, x_col, y_cols, order):
+    """A line over month or weekday names, in calendar order."""
+    agg = ctx.aggregation()
+    data = pd.DataFrame({col: ctx.numeric(col) for col in y_cols})
+    table = data.groupby(ctx.text(x_col)).agg(agg).reindex(order)
+    repeated = ctx.text(x_col).dropna().duplicated().any()
+    fig = go.Figure([go.Scatter(x=order, y=table[col], mode='lines+markers', name=col) for col in y_cols])
+    fig.update_layout(title=f'{", ".join(y_cols)} over {x_col}' + (f' ({agg} per {x_col})' if repeated else ''),
+                      xaxis_title=x_col, xaxis_type='category',
                       yaxis_title=y_cols[0] if len(y_cols) == 1 else 'Value')
     return fig
 
