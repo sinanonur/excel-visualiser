@@ -224,7 +224,7 @@ Most state-changing endpoints return the full dataset state (`columns`, `column_
 - **Never change data silently.** Every change the importer makes is a `decision` with level `info` or `check`; `check` means the user should look. They reach the frontend as `import_report`.
 - **A column's own values decide first**, then other columns in the file, then the file type (`;` suggests a decimal comma). If two readings remain, the likelier one is used and flagged.
 - **Leading zeros, 16+ digits, mixed currencies and mixed date orders stay text.**
-- **A total row is dropped only if it is labelled as a total and one of its numbers is the sum of the rows above** (or it has no numbers at all).
+- **A total row is dropped only if it is labelled as a total, one of its numbers is the sum of the rows above and no other number contradicts that** (or it has no numbers at all). An average or percentage (within the range of the values above), a separately rounded sum (within 1%) and a row count are no contradiction; if only one number is an exact sum next to one of those, the row is dropped but flagged. Contradicting rows are kept and flagged.
 - Cells of a CSV stay text in `raw_data`, so type overrides are reversible.
 
 ### Data Processing Features

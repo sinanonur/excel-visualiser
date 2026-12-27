@@ -244,6 +244,42 @@ def test_subtotals_and_companies_called_total(client):
     assert values(client, 'company') == ['Shell', 'Total', 'BP'] and 'totals_unclear' in kinds(body, 'check')
 
 
+# (file, names kept, sum of the last column, kind of the "please check" note)
+@pytest.mark.parametrize('content,kept,total,check', [
+    # A company called Total whose quantity happens to be the sum of the rows above
+    ('company;quantity;amount\nShell;2;10,50\nTotal;2;25,75\nBP;3;40,00\n',
+     ['Shell', 'Total', 'BP'], 76.25, 'totals_unclear'),
+    ('company;quantity;amount\nShell;1;10,50\nBP;1;12,00\nTotal;2;25,75\nEni;3;40,00\n',
+     ['Shell', 'BP', 'Total', 'Eni'], 88.25, 'totals_unclear'),
+    # Real totals next to an average price or a percentage
+    ('item;quantity;price;amount\nA;2;10,00;20,00\nB;3;20,00;60,00\nTotal;5;16,00;80,00\n', ['A', 'B'], 80, None),
+    ('item;margin;amount\nA;10%;20\nB;30%;60\nTotal;25%;80\n', ['A', 'B'], 80, 'totals_doubtful'),
+    ('item;quantity;amount\nA;2;20,50\nB;3;60,00\nTotal;5;80,50\n', ['A', 'B'], 80.5, None),
+    # Section totals with averages: each is compared with its own section
+    ('item;price;amount;units\nA;10;20;2\nB;20;60;3\nSubtotal;16;80;5\nC;90;90;1\nD;70;140;2\n'
+     'Subtotal;76,67;230;3\nGrand total;38,75;310;8\n', ['A', 'B', 'C', 'D'], 8, None),
+    # A sum rounded separately (10.4 + 20.4 + 70.4 = 101.2), and a row count in the total row
+    ('item;units;amount\nA;1;10\nB;2;20\nC;3;70\nTotal;6;101\n', ['A', 'B', 'C'], 100, 'totals_doubtful'),
+    ('item;order;units;amount\nA;901;1;10,5\nB;902;2;20,5\nTotal;2;3;31\n', ['A', 'B'], 31, None),
+    # A blank cell in the total row contradicts nothing
+    ('item;note;amount\nA;1;20\nB;2;60\nTotal;;80\n', ['A', 'B'], 80, None),
+    # A company called Total does not hide the real total underneath
+    ('company;quantity;amount\nShell;2;10,50\nTotal;2;25,75\nBP;3;40,00\nTotal;7;76,25\n',
+     ['Shell', 'Total', 'BP'], 76.25, 'totals_unclear'),
+])
+def test_total_rows_with_contradicting_numbers(client, content, kept, total, check):
+    body = load(client, content)
+    assert values(client, body['columns'][0]) == kept
+    assert sum(values(client, body['columns'][-1])) == pytest.approx(total)
+    assert {kind for kind in kinds(body, 'check') if kind.startswith('totals')} == ({check} if check else set())
+
+
+def test_doubtful_total_can_be_kept(client):
+    load(client, 'item;margin;amount\nA;10%;20\nB;30%;60\nTotal;25%;80\n')
+    body = change(client, totals='keep')
+    assert body['shape'][0] == 3 and 'totals_doubtful' not in kinds(body)
+
+
 def test_merged_amounts_are_not_repeated(client):
     rows = [['Order', 'Item', 'Shipping'], ['A1', 'pen', 12], [None, 'ink', None], ['B2', 'cup', 9]]
     body = load(client, workbook(rows, ['A2:A3', 'C2:C3']), 'orders.xlsx')

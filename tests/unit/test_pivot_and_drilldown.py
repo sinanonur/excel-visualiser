@@ -29,6 +29,14 @@ def test_pivot_with_columns_and_totals(sales):
     assert body['totals'] == [37, 30, 50] and body['grand_total'] == 117
 
 
+def test_pivot_counts_a_company_called_total(client):
+    content = 'company;quantity;amount\nShell;2;10,50\nTotal;2;25,75\nBP;3;40,00\n'
+    assert upload(client, content.encode(), 'companies.csv').status_code == 200
+    body = pivot(client, rows=['company'], value='amount', agg='sum').get_json()
+    assert {row['labels'][0]: row['total'] for row in body['rows']} == {'Shell': 10.5, 'Total': 25.75, 'BP': 40}
+    assert body['grand_total'] == 76.25
+
+
 def test_total_of_a_mean_is_the_overall_mean(sales):
     body = pivot(sales, rows=['region'], value='sales', agg='mean').get_json()
     assert body['grand_total'] == pytest.approx(117 / 5)

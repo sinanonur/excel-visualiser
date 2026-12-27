@@ -311,10 +311,15 @@ def _count(number, noun):
 
 
 def _find_totals(rows, decimal):
-    """Split rows labelled as totals into those that add up and those that do not.
+    """Find the rows labelled as totals that add up: ``(confirmed, doubtful, unclear)``.
 
     A label alone is not enough ("Total" is also a company), so a row counts
-    as a total only if one of its numbers is the sum of the rows above it.
+    as a total only if one of its numbers is the sum of the rows above it and
+    none contradicts that. A total row can also hold an average or a percentage
+    (between the smallest and largest value above it), a sum that was rounded
+    separately (within 1%) or the number of rows; those are no contradiction.
+    ``doubtful`` is the part of ``confirmed`` that rests on a single sum next
+    to such a number; ``unclear`` rows do not add up.
     """
     known = {}
 
@@ -326,7 +331,7 @@ def _find_totals(rows, decimal):
 
     candidates = {i for i, (_, row) in enumerate(rows) if label(row)}
     if not candidates:
-        return [], []
+        return [], [], []
 
     def number(cell):
         if isinstance(cell, bool) or cell is None:
@@ -336,9 +341,40 @@ def _find_totals(rows, decimal):
         return parse_number(cell, decimal) if isinstance(cell, str) else None
 
     width = len(rows[0][1])
-    overall, section = [0.0] * width, [0.0] * width
+
+    class Above:
+        """Sum, smallest and largest value of every column so far."""
+        def __init__(self):
+            self.rows = 0
+            self.sums, self.low, self.high = [0.0] * width, [math.inf] * width, [-math.inf] * width
+
+        def add(self, values):
+            self.rows += 1
+            for c, value in enumerate(values):
+                if value is not None:
+                    self.sums[c] += value
+                    self.low[c] = min(self.low[c], value)
+                    self.high[c] = max(self.high[c], value)
+
+        def evidence(self, values):
+            """How many numbers are sums and how many can be explained otherwise; None if one is neither."""
+            matching = explained = 0
+            for value, total, low, high in zip(values, self.sums, self.low, self.high):
+                if value is None:
+                    continue
+                margin = max(0.011, 1e-6 * abs(value))
+                if abs(value - total) <= margin:
+                    matching += value != 0
+                elif low - margin <= value <= high + margin or value == self.rows \
+                        or abs(value - total) <= 0.01 * abs(total):
+                    explained += 1
+                else:
+                    return None
+            return (matching, explained) if matching else None
+
+    overall, section = Above(), Above()
     has_numbers = any(number(cell) is not None for _, row in rows[:100] for cell in row)
-    confirmed, unclear, seen = [], [], 0
+    confirmed, doubtful, unclear, seen = [], [], [], 0
     for i, (_, row) in enumerate(rows):
         values = [number(cell) for cell in row]
         if i in candidates and seen and has_numbers and _filled(row) == 1 \
@@ -346,21 +382,19 @@ def _find_totals(rows, decimal):
             confirmed.append(i)  # a label without numbers, such as a formula that was never calculated
             continue
         if i in candidates and seen:
-            def adds_up(sums):
-                return any(value and abs(value - total) <= max(0.011, 1e-6 * abs(value))
-                           for value, total in zip(values, sums))
-            if adds_up(overall) or adds_up(section):
+            found = [e for e in (overall.evidence(values), section.evidence(values)) if e]
+            if found:
                 confirmed.append(i)
-                section = [0.0] * width
+                if all(matching == 1 and explained for matching, explained in found):
+                    doubtful.append(i)
+                section = Above()
                 continue
         if i in candidates:
             unclear.append(i)
         seen += 1
-        for c, value in enumerate(values):
-            if value:
-                overall[c] += value
-                section[c] += value
-    return confirmed, unclear
+        overall.add(values)
+        section.add(values)
+    return confirmed, doubtful, unclear
 
 
 def import_table(grid, merged=(), options=None, delimiter=None, encoding=None):
@@ -475,22 +509,26 @@ def import_table(grid, merged=(), options=None, delimiter=None, encoding=None):
     context = resolve_context(text_columns.values(), delimiter, options.decimal, options.date_order)
 
     # -- totals
-    totals, unclear = _find_totals(rows, context.decimal) if rows else ([], [])
-    numbers, unclear = ([rows[i][0] + 1 for i in found] for found in (totals, unclear))
+    totals, doubtful, unclear = _find_totals(rows, context.decimal) if rows else ([], [], [])
+    numbers, doubtful, unclear = ([rows[i][0] + 1 for i in found] for found in (totals, doubtful, unclear))
     if totals and options.totals == 'drop':
         skip = set(totals)
         rows = [item for i, item in enumerate(rows) if i not in skip]
         columns = list(zip(*(row for _, row in rows)))
         note('info', 'totals', f'Left out {_count(len(totals), "total row")} ({_rows_text(numbers)}), '
              'so totals are not counted as data', rows=numbers[:50])
+        if doubtful:
+            note('check', 'totals_doubtful', f'{_rows_text(doubtful).capitalize()} left out as a total because one '
+                 'number is the sum of the rows above, but another is not. If this is data, untick '
+                 '"Leave out total rows"', rows=doubtful[:50])
         text_columns = {c: describe(pd.Series(columns[c], dtype=object)) for c in keep
                         if any(isinstance(value, str) for value in columns[c])}
     elif totals:
         note('check', 'totals_kept', f'{_count(len(totals), "total row")} ({_rows_text(numbers)}) '
              'counted as data', rows=numbers[:50])
     if unclear and options.totals == 'drop':
-        note('check', 'totals_unclear', f'{_rows_text(unclear).capitalize()} may be a total, but no number in it is '
-             'the sum of the rows above, so it is kept as data', rows=unclear[:50])
+        note('check', 'totals_unclear', f'{_rows_text(unclear).capitalize()} may be a total, but the numbers do not '
+             'add up to the rows above, so it is kept as data', rows=unclear[:50])
 
     frame = pd.DataFrame({c: _typed(columns[c]) for c in keep}, index=range(len(rows)))
     frame.columns = [names[c] for c in keep]
