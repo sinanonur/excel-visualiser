@@ -70,8 +70,8 @@ def processor():
     return app_module.data_processor
 
 
-def upload(client, content, filename='data.xlsx', **form):
-    return client.post('/upload', data={'file': (BytesIO(content), filename), **form},
+def upload(client, content, filename='data.xlsx', headers=None, **form):
+    return client.post('/upload', data={'file': (BytesIO(content), filename), **form}, headers=headers,
                        content_type='multipart/form-data')
 
 

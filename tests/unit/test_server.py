@@ -2,6 +2,7 @@
 import pytest
 
 import app as app_module
+from conftest import upload
 
 
 ALLOW = 'Access-Control-Allow-Origin'
@@ -29,7 +30,7 @@ def test_pages_on_this_computer_are_allowed(client, origin):
 ])
 def test_other_sites_are_refused(client, origin):
     response = get_health(client, origin)
-    assert response.status_code == 200 and ALLOW not in response.headers
+    assert response.status_code == 403 and ALLOW not in response.headers
 
 
 def test_page_from_the_same_host_is_allowed_in_shared_mode(client):
@@ -39,6 +40,29 @@ def test_page_from_the_same_host_is_allowed_in_shared_mode(client):
         assert get_health(client, f'http://{host}:3000', base).headers.get(ALLOW) == f'http://{host}:3000'
         # A different machine's page may not read this machine's data.
         assert ALLOW not in get_health(client, 'http://192.168.1.99:3000', base).headers
+
+
+def test_other_sites_cannot_replace_the_data(loaded):
+    """A form post from another site needs no CORS permission, so it must be refused outright."""
+    response = upload(loaded, b'a,b\n1,2\n', 'evil.csv', headers={'Origin': 'https://evil.example'})
+    assert response.status_code == 403
+    assert loaded.get('/session').get_json()['file_name'] == 'data.xlsx'
+
+
+@pytest.mark.parametrize('host,status', [
+    ('localhost:5001', 200), ('127.0.0.1:5001', 200), ('[::1]:5001', 200), ('192.168.1.20:5001', 200),
+    ('office-pc:5001', 200), ('office-pc.local:5001', 200),
+    ('evil.example:5001', 403), ('localhost.evil.example', 403), ('127.0.0.1.nip.example', 403),
+])
+def test_foreign_host_names_are_refused(client, host, status):
+    """DNS rebinding: another site's domain pointed at this computer."""
+    assert client.get('/health', headers={'Host': host}).status_code == status
+
+
+def test_allowed_hosts_setting(client, monkeypatch):
+    monkeypatch.setenv('ALLOWED_HOSTS', 'viz.example.org')
+    assert client.get('/health', headers={'Host': 'viz.example.org'}).status_code == 200
+    assert client.get('/health', headers={'Host': 'other.example.org'}).status_code == 403
 
 
 def test_preflight_for_json_posts(client):

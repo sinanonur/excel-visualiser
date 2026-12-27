@@ -92,6 +92,8 @@ def main(executable):
         check('draws a bar chart', status == 200 and 'plot' in json.loads(body))
         status, _, body = post_json('/plot', {'type': 'heatmap', 'columns': []})
         check('draws a correlation heatmap', status == 200)
+        status, _, body = post_json('/pivot', {'rows': ['Department']})
+        check('builds a pivot table', status == 200 and json.loads(body)['grand_total'] == 5)
         status, _, body = request('/profile')
         check('builds the profile', status == 200 and json.loads(body)['overview']['rows'] == 5)
         status, headers, body = request('/export?format=xlsx')

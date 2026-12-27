@@ -62,7 +62,7 @@ const FileUpload = ({ onDataLoad, onError, currentFile }) => {
   const compact = Boolean(currentFile);
 
   return (
-    <Box sx={{ p: compact ? 2 : 3 }}>
+    <Box sx={{ p: compact ? 0.75 : 3 }}>
       {!compact && (
         <Typography variant="h5" gutterBottom>
           Upload Data File
@@ -72,10 +72,10 @@ const FileUpload = ({ onDataLoad, onError, currentFile }) => {
       <Paper
         {...getRootProps()}
         sx={{
-          p: compact ? 1.5 : 4,
+          p: compact ? 0.5 : 4,
           textAlign: 'center',
           cursor: isUploading ? 'not-allowed' : 'pointer',
-          border: isDragActive ? '2px dashed #1976d2' : '2px dashed #ccc',
+          border: `${compact ? 1 : 2}px dashed ${isDragActive ? '#1976d2' : '#ccc'}`,
           backgroundColor: isDragActive ? '#f3f7ff' : '#fafafa',
           transition: 'all 0.3s ease',
           '&:hover': {

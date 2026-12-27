@@ -33,9 +33,9 @@ a = Analysis(
     binaries=[],
     datas=frontend,
     hiddenimports=[
-        # pandas loads these lazily when reading .xlsx / .xls files
+        # pandas loads this lazily when writing .xlsx files
         'openpyxl',
-        'xlrd',
+        'python_calamine',
     ],
     hookspath=[],
     hooksconfig={},

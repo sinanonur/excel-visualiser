@@ -86,17 +86,6 @@ Write-Info "Installing pip in embedded Python..."
 Write-Info "Downloading Python package wheels..."
 Write-Info "This may take several minutes..."
 
-$packages = Get-Content requirements.txt
-
-foreach ($package in $packages) {
-    if ($package.Trim() -and -not $package.StartsWith("#")) {
-        Write-Info "  Downloading: $package"
-        & "$pythonEmbedDir\python.exe" -m pip download --dest $pythonWheelsDir --no-deps $package
-    }
-}
-
-# Also download dependencies
-Write-Info "Downloading all dependencies..."
 & "$pythonEmbedDir\python.exe" -m pip download --dest $pythonWheelsDir -r requirements.txt
 
 Write-Success "Downloaded all Python packages"

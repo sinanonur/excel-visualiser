@@ -16,14 +16,14 @@ This guide provides step-by-step installation instructions for Linux, macOS, and
 
 ### Minimum Requirements
 - **Operating System**: Linux (Ubuntu 18.04+, CentOS 7+, etc.), macOS 10.14+, or Windows 10+
-- **Python**: 3.11 (the pinned pandas and numpy versions have no wheels for newer Python)
+- **Python**: 3.11, 3.12 or 3.13
 - **Node.js**: 14.0 or higher
 - **RAM**: 4GB minimum, 8GB recommended
 - **Storage**: 1GB free space
 - **Internet**: Required for initial setup
 
 ### Recommended Requirements
-- **Python**: 3.11 (stable) or 3.12 (latest features)
+- **Python**: 3.11 (the version used for the packaged builds)
 - **Node.js**: 18.0+ (LTS)
 - **RAM**: 8GB or more
 - **Storage**: 2GB free space

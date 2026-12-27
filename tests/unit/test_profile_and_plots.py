@@ -149,7 +149,7 @@ def test_plots_respect_filters(loaded):
     ({'type': 'scatter', 'columns': ['Age']}, 'needs 2 column'),
     ({'type': 'scatter', 'columns': ['Age', 'Salary'], 'color': 'Name'}, 'must be categorical'),
     ({'type': 'bar', 'columns': ['Name']}, 'is a text column'),
-    ({'type': 'bar', 'columns': ['Age', 'Salary']}, 'Bar Chart needs'),
+    ({'type': 'bar', 'columns': ['Score', 'Age']}, 'Bar Chart needs'),
     ({'type': 'bar', 'columns': ['Department', 'Salary'], 'agg': 'mode'}, 'Aggregation must be'),
     ({'type': 'line', 'columns': ['Department', 'Salary']}, 'must be a date or numeric'),
     ({'type': 'line', 'columns': ['Age', 'Salary'], 'resample': 'month'}, 'needs a date column'),

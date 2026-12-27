@@ -12,7 +12,7 @@ Full-stack web application for exploring and visualizing Excel datasets with aut
 
 ### Backend Setup
 ```bash
-# Create and activate virtual environment (requires Python 3.10+)
+# Create and activate virtual environment (Python 3.11, 3.12 or 3.13)
 python3 -m venv venv
 source venv/bin/activate  # Linux/macOS
 venv\Scripts\activate.bat # Windows

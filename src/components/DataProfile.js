@@ -15,7 +15,8 @@ import {
   MenuItem,
   FormControl,
   InputLabel,
-  Divider
+  Divider,
+  Link
 } from '@mui/material';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
@@ -178,7 +179,7 @@ const ColumnCard = ({ col }) => (
   </Card>
 );
 
-const DataProfile = ({ refreshKey, onError }) => {
+const DataProfile = ({ refreshKey, onError, onShowRows }) => {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -287,7 +288,21 @@ const DataProfile = ({ refreshKey, onError }) => {
               ) : (
                 <InfoOutlinedIcon fontSize="small" sx={{ color: 'info.main', mt: '2px' }} />
               )}
-              <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>{a.message}</Typography>
+              <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+                {a.message}
+                {a.has_rows && onShowRows && (
+                  <Link
+                    component="button"
+                    type="button"
+                    variant="body2"
+                    aria-label={`Show rows: ${a.message}`}
+                    onClick={() => onShowRows(a)}
+                    sx={{ ml: 1, verticalAlign: 'baseline' }}
+                  >
+                    Show rows
+                  </Link>
+                )}
+              </Typography>
             </Box>
           ))}
         </Box>

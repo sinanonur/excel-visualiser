@@ -9,6 +9,7 @@ import argparse
 import builtins
 import functools
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -29,6 +30,7 @@ import plotly.graph_objs as go
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
 from llm import GeminiLlm, TestLlm
+from pivot import PivotError
 from plots import PlotError, figure_to_json
 from processing import (  # noqa: F401  (re-exported for existing importers)
     SUPPORTED_EXTENSIONS,
@@ -86,6 +88,40 @@ def origin_allowed(origin, request_host, configured=None):
     return host in _LOOPBACK_HOSTS or host == _hostname(request_host)
 
 
+def host_allowed(host, configured=None):
+    """Whether ``host`` (a Host header) is a name this server is reached by.
+
+    A page on another site can point its own domain at this computer (DNS
+    rebinding) and then counts as "the same host". Such requests carry that
+    domain in the Host header, so public domain names are refused unless
+    ALLOWED_HOSTS lists them. IP addresses, localhost and local network names
+    (office-pc, office-pc.local) cannot be claimed that way.
+    """
+    name = _hostname(host).rstrip('.')
+    if (configured or '').strip() == '*':
+        return True
+    if name in _LOOPBACK_HOSTS or name in {item.strip().lower() for item in (configured or '').split(',')}:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return bool(name) and ('.' not in name or name.endswith(('.local', '.lan', '.localhost', '.internal')))
+
+
+@app.before_request
+def refuse_other_sites():
+    """CORS only stops other sites from *reading* answers; this stops them from acting."""
+    if not host_allowed(request.host, os.environ.get('ALLOWED_HOSTS')):
+        return jsonify({'error': f'This server does not answer to "{_hostname(request.host)}". '
+                                 'Add the name to ALLOWED_HOSTS if it should'}), 403
+    origin = request.headers.get('Origin')
+    if origin and request.method != 'OPTIONS' \
+            and not origin_allowed(origin, request.host, os.environ.get('CORS_ORIGINS', '')):
+        return jsonify({'error': 'Requests from other sites are refused'}), 403
+    return None
+
+
 @app.after_request
 def add_cors_headers(response):
     origin = request.headers.get('Origin')
@@ -141,6 +177,7 @@ def handle_data_error(error):
     return jsonify({'error': str(error)}), 400
 
 
+@app.errorhandler(PivotError)
 @app.errorhandler(PlotError)
 def handle_plot_error(error):
     return jsonify({'error': str(error)}), 400
@@ -208,8 +245,23 @@ def select_sheet():
     sheet = _body().get('sheet')
     if not sheet:
         return jsonify({'error': 'Sheet name required'}), 400
-    data_processor.select_sheet(sheet)
-    return jsonify(to_jsonable({'success': True, **data_processor.state()}))
+    dropped = data_processor.select_sheet(sheet)
+    return jsonify(to_jsonable({'success': True, 'filters_dropped': dropped, **data_processor.state()}))
+
+
+@app.route('/import-preview', methods=['GET'])
+@needs_data
+def get_import_preview():
+    """The first rows of the sheet as they are in the file, for choosing the header row."""
+    return jsonify(to_jsonable({**data_processor.import_preview, **data_processor.import_report()}))
+
+
+@app.route('/import-settings', methods=['POST'])
+@needs_data
+def change_import_settings():
+    """Read the loaded file again; the body holds only the settings to change."""
+    dropped = data_processor.change_import(_body())
+    return jsonify(to_jsonable({'success': True, 'filters_dropped': dropped, **data_processor.state()}))
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +314,8 @@ def get_data_preview():
         sort_by=request.args.get('sort_by') or None,
         sort_dir=request.args.get('sort_dir', 'asc'),
         search=request.args.get('search') or None,
+        issue=request.args.get('issue') or None,
+        issue_column=request.args.get('issue_column') or None,
     )
     return jsonify(page)
 
@@ -278,7 +332,27 @@ def export_data():
     payload, filename, mimetype = data_processor.export(
         file_format=request.args.get('format', 'csv').lower(),
         scope=request.args.get('scope', 'filtered').lower(),
+        issue=request.args.get('issue') or None,
+        issue_column=request.args.get('issue_column') or None,
     )
+    return send_file(BytesIO(payload), mimetype=mimetype, as_attachment=True, download_name=filename)
+
+
+# ---------------------------------------------------------------------------
+# Pivot table
+# ---------------------------------------------------------------------------
+
+@app.route('/pivot', methods=['POST'])
+@needs_data
+def pivot_table():
+    return jsonify(to_jsonable(data_processor.pivot(_body())))
+
+
+@app.route('/pivot/export', methods=['POST'])
+@needs_data
+def export_pivot():
+    body = _body()
+    payload, filename, mimetype = data_processor.export_pivot(body, str(body.get('format', 'csv')).lower())
     return send_file(BytesIO(payload), mimetype=mimetype, as_attachment=True, download_name=filename)
 
 

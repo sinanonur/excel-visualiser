@@ -15,11 +15,14 @@ Excel Data Science Visualizer is a full-stack web application for exploring and 
 
 ### Key Components
 - `backend/app.py`: Flask routes only (plus the AI-plot execution helper)
-- `backend/processing.py`: `DataProcessor` - loading, type detection/conversion, list expansion, filtering, preview paging, profiling, export
+- `backend/importer.py`: from an uploaded file to a clean table (delimiter, encoding, header row, merged cells, totals, notes) plus a list of `decisions` for the user
+- `backend/formats.py`: what text in a column can mean (numbers, dates, identifiers) and how doubt is settled
+- `backend/processing.py`: `DataProcessor` - type detection/conversion, list expansion, filtering, preview paging, profiling, export
 - `backend/plots.py`: Plotly figure builders; raise `PlotError` with a user-facing reason
+- `backend/pivot.py`: pivot tables; `backend/ordering.py`: calendar and numeric order for labels
 - `backend/llm/`: LLM back-ends for the AI plot (`GeminiLlm`, offline `TestLlm`)
 - `src/components/`: React components for file upload, data preview, profile, filtering, and visualization
-- `src/App.js`: Main application; owns the dataset state mirrored from the backend and the tab navigation (Data Preview, Profile, Column Management, Filters, Visualizations)
+- `src/App.js`: Main application; owns the dataset state mirrored from the backend and the tab navigation (Data Preview, Profile, Column Management, Filters, Pivot Table, Visualizations)
 
 ### Data Flow
 1. Excel (.xlsx/.xls/.xlsm) or CSV/TSV files uploaded via React dropzone component
@@ -134,12 +137,12 @@ Create optimized production package (requires Python/Node.js on target system):
 - The build environment (`standalone-build/`) and PyInstaller work folder (`pyinstaller-work/`) stay outside the package
 - `python scripts/smoke_standalone.py <path to executable>` checks a build; CI runs it on Linux and Windows
 
-**Size, measured 13.11.2026:** Linux 179 MB unpacked, 75 MB as `.tar.gz`; Windows (CI build) 156 MB unpacked, 68 MB as `.zip`. CI prints the current size in its Package size step.
+**Size:** Linux 196 MB unpacked, 84 MB as `.tar.gz` (measured 26.12.2026); Windows 156 MB unpacked, 68 MB as `.zip` (CI build of 13.11.2026, before the newer pandas; expect more). CI prints the current size in its Package size step.
 
 **Size comparison:**
 - Repository (source code only): ~2 MB
 - Production build (requires Python/Node): 50-100 MB
-- **Standalone build: 156-179 MB unpacked, 68-75 MB compressed (Windows-Linux)** ⭐
+- **Standalone build: about 160-200 MB unpacked, 70-84 MB compressed** ⭐
 - Docker image: 500-700 MB
 - Full dev install (local dependencies): 400-600 MB
 
@@ -147,7 +150,7 @@ Create optimized production package (requires Python/Node.js on target system):
 
 **Backend Setup:**
 ```bash
-# Create and activate virtual environment (requires Python 3.10+)
+# Create and activate virtual environment (Python 3.11, 3.12 or 3.13)
 python3 -m venv venv
 source venv/bin/activate  # Linux/macOS
 venv\Scripts\activate.bat # Windows
@@ -184,6 +187,7 @@ The frontend finds the backend on its own (`src/config.js`): when the backend se
 - `EXCEL_VISUALIZER_FRONTEND_DIR`: a built frontend (`build/`) for the backend to serve on its own port. The standalone package sets this up automatically
 - `FLASK_DEBUG=1` enables the reloader/debugger (off by default - without it, restart the backend after editing Python files)
 - `CORS_ORIGINS`: comma-separated exact origins, or `*`. Default: pages from this computer, and pages served from the same host name the browser used to reach the API (needed by shared mode)
+- `ALLOWED_HOSTS`: extra host names the server answers to, comma-separated, or `*`. By default only localhost, IP addresses and local network names (`office-pc`, `*.local`), which stops DNS rebinding
 - `MAX_UPLOAD_MB` (default `200`), `GEMINI_API_KEY` (AI plots), `EXCEL_VISUALIZER_CACHE_DIR` (type-override cache)
 
 **Unified Development:**
@@ -199,19 +203,29 @@ The frontend finds the backend on its own (`src/config.js`): when the backend se
 - `GET /health`: Liveness check (used by the Docker health check)
 - `GET /session`: Current dataset state, so a reloaded page resumes the loaded file
 - `POST /upload`: Load .xlsx/.xls/.xlsm/.csv/.tsv and detect column types (optional form field `sheet`)
-- `POST /select-sheet`: Switch to another sheet of the uploaded workbook
+- `POST /select-sheet`: Switch to another sheet of the uploaded workbook (`filters_dropped` says how many filters were removed)
+- `GET /import-preview`: First 40 rows as they are in the file, with the import settings in use
+- `POST /import-settings`: Read the file again with changed settings: `header_row` (1-based, 0 = none, `auto`), `totals`, `fill_merged`, `decimal`, `date_order`, `delimiter`, `encoding`
 - `GET /column-info`: Retrieve current column metadata
 - `POST /update-column-type`: Override a column type **and convert its values** (reports values that could not be converted)
 - `POST /expand-column`: Expand list/set columns; `mode` is `positional` (`col_item_1..n`) or `onehot` (boolean `col [item]` columns)
 - `GET /filter-options?column=`: Values/ranges needed to build a filter (`/filter-options/<column>` also works)
 - `POST /apply-filters`, `POST /clear-filters`, `GET /filter-status`: Manage filters
-- `GET /data-preview`: Paginated preview; supports `sort_by`, `sort_dir`, `search`
+- `GET /data-preview`: Paginated preview; supports `sort_by`, `sort_dir`, `search`, and `issue`/`issue_column` for the rows behind a profile alert
 - `GET /profile`: Per-column statistics, histograms, correlations and data-quality alerts for the filtered data
-- `GET /export?format=csv|xlsx&scope=filtered|all`: Download the data
+- `GET /export?format=csv|xlsx&scope=filtered|all`: Download the data (also takes `issue`/`issue_column`)
+- `POST /pivot`, `POST /pivot/export`: Pivot table from `rows` (1-2 columns), `column`, `value`, `agg`, `period`
 - `POST /plot`: Generate interactive Plotly visualizations (errors explain what to change)
 - `POST /generate-llm-plot`: Plot from a natural-language prompt
 
 Most state-changing endpoints return the full dataset state (`columns`, `column_info`, `shape`, filter status), which the frontend merges into its own state.
+
+### Import Rules
+- **Never change data silently.** Every change the importer makes is a `decision` with level `info` or `check`; `check` means the user should look. They reach the frontend as `import_report`.
+- **A column's own values decide first**, then other columns in the file, then the file type (`;` suggests a decimal comma). If two readings remain, the likelier one is used and flagged.
+- **Leading zeros, 16+ digits, mixed currencies and mixed date orders stay text.**
+- **A total row is dropped only if it is labelled as a total, one of its numbers is the sum of the rows above and no other number contradicts that** (or it has no numbers at all). An average or percentage (within the range of the values above), a separately rounded sum (within 1%) and a row count are no contradiction; if only one number is an exact sum next to one of those, the row is dropped but flagged. Contradicting rows are kept and flagged.
+- Cells of a CSV stay text in `raw_data`, so type overrides are reversible.
 
 ### Data Processing Features
 - **Smart Type Detection**: numeric, categorical, text, datetime (including text dates in CSVs, month-first or day-first), boolean, and list/set columns
@@ -219,11 +233,12 @@ Most state-changing endpoints return the full dataset state (`columns`, `column_
 - **List/Set Expansion**: Parses `[item1, item2]` or `{item1, item2}` cells (quoted or bare words) into positional columns or one boolean column per item
 - **Advanced Filtering**: categorical selection, numeric ranges, text contains/regex (optionally negated), boolean values, date ranges
 - **Data Profile**: missing values, duplicates, distribution statistics, top values, correlations, and alerts (mixed types, constant columns, outliers, skew, high cardinality, high correlation). Thresholds are constants at the top of `backend/processing.py`
+- **Pivot Table**: totals are computed from the rows, never by adding up cells, so the total of a mean is the overall mean
 - **Plot Types**: histogram, box, violin, bar (counts, split, or aggregated numeric), pie, scatter (colour-by, trendline), line (date grouping), correlation heatmap, AI custom
 - **Filter-Aware**: previews, profile, plots and exports all use the filtered data
 
 ### Dataset State Model
-`DataProcessor` keeps three frames: `raw_data` (as loaded, plus expanded columns), `original_data` (typed, unfiltered) and `data` (typed, filtered). Filters never rebuild from the raw file, so expanded columns and type conversions survive filtering.
+`DataProcessor` keeps three frames: `raw_data` (the imported table before typing, plus expanded columns), `original_data` (typed, unfiltered) and `data` (typed, filtered). Filters never rebuild from the raw file, so expanded columns and type conversions survive filtering.
 
 ## Testing
 
@@ -253,7 +268,7 @@ The frontend uses React state management for UI interactions and communicates wi
 
 All visualizations are generated server-side using Plotly and returned as JSON for rendering in the React frontend using react-plotly.js.
 
-**Security posture:** the app is a single-user local tool. The backend binds to localhost and only lets pages from this computer (or, in shared mode, from the same host) read its responses. It has no authentication, so shared mode is for trusted networks only. AI plots execute model-generated Python with a restricted import list; that limits accidents but is not a sandbox, so do not expose the backend to untrusted networks.
+**Security posture:** the app is a single-user local tool. The backend binds to localhost and only answers pages from this computer (or, in shared mode, from the same host): requests with a foreign `Origin` or `Host` get 403. It has no authentication, so shared mode is for trusted networks only. AI plots execute model-generated Python with a restricted import list; that limits accidents but is not a sandbox, so do not expose the backend to untrusted networks.
 
 ## Windows MSI Package
 
@@ -419,7 +434,7 @@ The repository is designed to be compact and efficient:
    - Features: One-click install, no technical knowledge needed
 
 2. **Standalone Build (BEST FOR CROSS-PLATFORM)** ⭐
-   - Unpacked: 156 MB (Windows) / 179 MB (Linux); compressed: 68 / 75 MB (measured 13.11.2026)
+   - Unpacked: about 160 MB (Windows) / 196 MB (Linux); compressed: about 70 / 84 MB
    - Includes: Python runtime + all libraries + compiled executable
    - Requirements: NONE - fully self-contained!
    - Best for: End-user distribution, non-technical users, portable apps
@@ -529,7 +544,11 @@ The Docker image can be deployed to:
 excel-visualiser/
 ├── backend/                  # Flask application
 │   ├── app.py               # Routes
-│   ├── processing.py        # DataProcessor (load, types, filters, profile, export)
+│   ├── importer.py          # Finds the table in a file, reports every change
+│   ├── formats.py           # Numbers, dates and identifiers in text
+│   ├── processing.py        # DataProcessor (types, filters, profile, export)
+│   ├── pivot.py             # Pivot tables
+│   ├── ordering.py          # Calendar and numeric label order
 │   ├── plots.py             # Plotly figure builders
 │   └── llm/                 # AI plot back-ends
 ├── tests/unit/              # pytest suite (in-process)
@@ -580,7 +599,7 @@ excel-visualiser/
 
 **Build Outputs (not in Git):**
 ```
-standalone/                  # Standalone build (179 MB on Linux)
+standalone/                  # Standalone build (196 MB on Linux)
 ├── runtime/                # Executable: Python, libraries, backend and web page
 ├── launch.sh / launch.bat / launch.ps1  # Start it and open the browser
 └── README.txt             # User instructions
